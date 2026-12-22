@@ -14,12 +14,14 @@
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <!-- The page can only load its own files and talk to Regression's server. Keep the address the same as in config.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; connect-src https://popwnczuuikojxfpvjoq.supabase.co; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; manifest-src 'self'; connect-src https://popwnczuuikojxfpvjoq.supabase.co; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F2F4F8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#10151E" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="app.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Regression">
 <link rel="preload" href="fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
@@ -115,22 +117,39 @@
     </form>
   </section>
 
-  <!-- What your friends shared, newest first. It ends. -->
+  <!-- What your friends shared, newest first. It ends. Then what you've shared with them. -->
   <section id="feed" hidden>
-    <h1 class="hidden-text" id="feed-title" tabindex="-1">Shared with you</h1>
+    <h1 class="hidden-text" id="feed-title" tabindex="-1">Your photos and your friends'</h1>
     <p class="note" id="feed-note" role="status"></p>
-    <p class="small" id="seen-note" hidden>People can see when you've seen their photos.</p>
-    <div id="moments"></div>
+    <div class="note tip" id="home-tip" hidden>
+      <p><b>Keep Regression on your Home Screen.</b> In Safari, tap the Share button (it may be under •••), then “Add to Home Screen”. You'll sign in once more there.</p>
+      <button class="quiet" id="home-tip-done" type="button">Got it</button>
+    </div>
+    <div class="stack" id="with-friends" hidden>
+      <button class="main" id="share-photo" type="button">Share a photo</button>
+      <input id="photo-file" type="file" accept="image/*" aria-label="Choose a photo" hidden>
+      <p class="problem" id="photo-problem" role="alert"></p>
+      <div class="tabs" role="group" aria-label="What to show">
+        <button id="show-friends" type="button" aria-pressed="true">From friends</button>
+        <button id="show-mine" type="button" aria-pressed="false">Shared by you</button>
+      </div>
+    </div>
+    <div class="stack" id="from-friends">
+      <p class="small" id="seen-note" hidden>People can see when you've seen their photos.</p>
+      <div id="moments"></div>
+      <div class="end" id="feed-end" hidden>
+        <p class="end-title">You're all caught up.</p>
+        <p>Go enjoy your day.</p>
+      </div>
+    </div>
+    <div id="mine" hidden></div>
     <form id="invite-form" novalidate hidden>
       <label for="invite-code">Invite code, like K7QM-3XPD</label>
       <input id="invite-code" class="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required>
       <p class="problem" id="invite-problem" role="alert"></p>
       <button class="main" type="submit">Connect</button>
+      <button class="plain" id="invite-first" type="button">Invite someone</button>
     </form>
-    <div class="end" id="feed-end" hidden>
-      <p class="end-title">You're all caught up.</p>
-      <p>Go enjoy your day.</p>
-    </div>
   </section>
 
   <!-- Anything that stops the page from working, with a way to try again. -->
@@ -150,6 +169,7 @@
     <h3>Friends</h3>
     <ul class="people" id="friends"></ul>
   </div>
+  <button class="plain" id="invite-more" type="button">Invite someone</button>
   <div id="blocked-part" hidden>
     <h3>Blocked</h3>
     <ul class="people" id="blocked"></ul>
@@ -159,6 +179,44 @@
   <button class="plain" id="sign-out" type="button">Sign out</button>
   <button class="quiet danger" id="delete-account" type="button">Delete my account</button>
   <button class="main" data-close type="button">Done</button>
+</dialog>
+
+<!-- Sharing a photo: a few words, who sees it, and how long it stays. -->
+<dialog id="share" aria-labelledby="share-title">
+  <form id="share-form" novalidate>
+    <h2 id="share-title" tabindex="-1">Share a little of today</h2>
+    <img class="preview" id="share-preview" alt="The photo you picked">
+    <label for="caption">Say something (optional)</label>
+    <textarea id="caption" rows="2" maxlength="500"></textarea>
+    <fieldset>
+      <legend>Who sees it</legend>
+      <div id="audience"></div>
+    </fieldset>
+    <label for="fade">How long it stays</label>
+    <select id="fade">
+      <option value="">Keep on my profile</option>
+      <option value="1">1 day</option>
+      <option value="2">2 days</option>
+      <option value="3">3 days</option>
+      <option value="7">1 week</option>
+      <option value="14">2 weeks</option>
+      <option value="30">1 month</option>
+    </select>
+    <p class="problem" id="share-problem" role="alert"></p>
+    <button class="main" type="submit">Share</button>
+    <button class="quiet" data-close type="button">Cancel</button>
+  </form>
+</dialog>
+
+<!-- An invite that's ready to send. -->
+<dialog id="invite" aria-labelledby="invite-title">
+  <h2 id="invite-title" tabindex="-1">Your invite is ready</h2>
+  <p>It works for one person, for 14 days, on iPhone or Android.</p>
+  <p class="link" id="invite-link"></p>
+  <p class="note" id="invite-note" role="status"></p>
+  <button class="main" id="send-invite" type="button">Send it</button>
+  <button class="plain" id="copy-invite" type="button">Copy the link</button>
+  <button class="quiet" data-close type="button">Done</button>
 </dialog>
 
 <dialog id="report" aria-labelledby="report-title">

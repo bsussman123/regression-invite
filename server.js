@@ -17,14 +17,15 @@ export class Refused extends Error {
   }
 }
 
-async function call(path, { method = "GET", body, prefer, token, photo = false } = {}) {
+async function call(path, { method = "GET", body, jpeg, prefer, token, photo = false } = {}) {
   const headers = { apikey: KEY };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body) headers["Content-Type"] = "application/json";
+  if (jpeg) headers["Content-Type"] = "image/jpeg";
   if (prefer) headers.Prefer = prefer;
   let response, content;
   try {
-    response = await fetch(SERVER + path, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout?.(20_000) });
+    response = await fetch(SERVER + path, { method, headers, body: jpeg ?? (body && JSON.stringify(body)), signal: AbortSignal.timeout?.(jpeg ? 60_000 : 20_000) });
     content = photo && response.ok ? await response.blob() : await response.text();
   } catch {
     throw new Offline();
@@ -139,6 +140,12 @@ export async function inviteCard(code) {
 }
 
 export const acceptInvite = (code) => run("accept_invite", { invite_code: code });
+/** Makes an invite for one person and returns its link. It's the same link the app sends. */
+export async function createInvite() {
+  const [invite] = await ask("/rest/v1/invites", { method: "POST", prefer: "return=representation", body: { inviter_id: me().id } });
+  return `${SERVER}/functions/v1/invite?c=${invite.code}`;
+}
+
 export const acceptTerms = (version) => run("accept_terms", { version });
 export const deleteAccount = () => run("delete_my_account");
 
@@ -167,13 +174,48 @@ export const photo = (path) => ask(`/storage/v1/object/authenticated/post-photos
 
 /** The private back-and-forth about these moments, oldest first. */
 export const replies = (ids) =>
-  ids.length ? ask(`/rest/v1/messages?post_id=in.(${ids})&select=id,post_id,sender_id,body,created_at&order=created_at`) : [];
+  ids.length ? ask(`/rest/v1/messages?post_id=in.(${ids})&select=id,post_id,sender_id,recipient_id,body,created_at&order=created_at`) : [];
 
-export const reply = async (moment, body) =>
-  (await ask("/rest/v1/messages", { method: "POST", prefer: "return=representation", body: { recipient_id: moment.author_id, post_id: moment.id, body } }))[0];
+/** Sends a private reply about a moment to one person. */
+export const reply = async (moment, to, body) =>
+  (await ask("/rest/v1/messages", { method: "POST", prefer: "return=representation", body: { recipient_id: to, post_id: moment.id, body } }))[0];
 
 export const markSeen = (id) =>
   ask("/rest/v1/post_views", { method: "POST", prefer: "resolution=ignore-duplicates,return=minimal", body: { post_id: id } });
+
+// ---- Photos you share ------------------------------------------------------------------------------
+
+/** Your own photos that haven't faded, newest first. */
+export const myMoments = () =>
+  ask(`/rest/v1/posts?author_id=eq.${me().id}&or=(expires_at.is.null,expires_at.gt.${new Date().toISOString()})&select=id,author_id,storage_path,caption,created_at,expires_at&order=created_at.desc&limit=100`);
+
+/** Who your photos went to, and who's seen them. Only you can ask this about your own photos. */
+export const recipients = (ids) =>
+  ids.length ? ask(`/rest/v1/post_recipients?post_id=in.(${ids})&select=post_id,recipient_id`) : [];
+export const views = (ids) =>
+  ids.length ? ask(`/rest/v1/post_views?post_id=in.(${ids})&select=post_id,viewer_id`) : [];
+
+/** Uploads a photo and shares it with exactly [people]. If any step fails, what was saved is taken back. */
+export async function share(jpeg, caption, fadeDays, people) {
+  const author_id = me().id;
+  const storage_path = `${author_id}/${crypto.randomUUID()}.jpg`;
+  let post;
+  try {
+    await ask(`/storage/v1/object/post-photos/${storage_path}`, { method: "POST", jpeg });
+    const expires_at = fadeDays ? new Date(Date.now() + fadeDays * 86_400_000).toISOString() : null;
+    [post] = await ask("/rest/v1/posts", { method: "POST", prefer: "return=representation", body: { author_id, storage_path, caption, expires_at } });
+    await ask("/rest/v1/post_recipients", { method: "POST", prefer: "return=minimal", body: people.map((recipient_id) => ({ post_id: post.id, recipient_id })) });
+  } catch (e) {
+    await deleteMoment({ id: post?.id, storage_path }).catch(() => {});
+    throw e;
+  }
+}
+
+/** Deletes one of your photos for everyone. */
+export async function deleteMoment({ id, storage_path }) {
+  if (id) await ask(`/rest/v1/posts?id=eq.${id}`, { method: "DELETE" });
+  await ask(`/storage/v1/object/post-photos/${storage_path}`, { method: "DELETE" }).catch(() => {});
+}
 
 // ---- Safety ----------------------------------------------------------------------------------------
 

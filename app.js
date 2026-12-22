@@ -11,6 +11,13 @@ const FEED_DAYS = 30;
 /** The last invite used on this browser, so opening the same link again just brings you back. */
 const USED = "regression.used-invite";
 
+/** Who you shared with last time, and whether the Home Screen tip was dismissed. Both stay on this browser. */
+const LAST_AUDIENCE = "regression.last-audience";
+const TIP_SEEN = "regression.home-tip-seen";
+
+/** iPads say they're Macs, but no Mac has a touch screen. */
+const ON_IPHONE = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
 const $ = (id) => document.getElementById(id);
 
 /** Makes a piece of the page. Text always goes in as plain text, so nothing a person writes can run as code. */
@@ -235,18 +242,40 @@ async function feed(note = "") {
 }
 
 async function loadFeed() {
-  const [people, moments] = await Promise.all([server.friends(), server.moments(FEED_DAYS)]);
-  const replies = await server.replies(moments.map((m) => m.id));
+  const [people, moments, shared] = await Promise.all([server.friends(), server.moments(FEED_DAYS), server.myMoments()]);
+  const ids = shared.map((m) => m.id);
+  const [replies, answers, sentTo, seenBy] = await Promise.all([
+    server.replies(moments.map((m) => m.id)), server.replies(ids), server.recipients(ids), server.views(ids)]);
   friends = new Map(people.map((p) => [p.id, p.display_name || "A friend"]));
   loadedAt = Date.now();
   $("open-account").replaceChildren(initial(server.me().fullName || server.me().email));
   $("seen-note").hidden = !moments.length;
   $("feed-end").hidden = !moments.length;
   $("invite-form").hidden = friends.size > 0;
+  $("with-friends").hidden = !friends.size && !shared.length;
+  $("share-photo").hidden = !friends.size;
+  $("home-tip").hidden = !ON_IPHONE || navigator.standalone === true || !!localStorage.getItem(TIP_SEEN);
   $("moments").replaceChildren(...(moments.length
     ? moments.map((m) => moment(m, friends.get(m.author_id) ?? "A friend", replies.filter((r) => r.post_id === m.id)))
     : [el("p", { class: "lead" }, nothingYet())]));
+  const about = (rows, m) => rows.filter((r) => r.post_id === m.id);
+  $("mine").replaceChildren(...(shared.length
+    ? shared.map((m) => myMoment(m, about(sentTo, m).map((r) => r.recipient_id), about(seenBy, m).map((r) => r.viewer_id), about(answers, m)))
+    : [el("p", { class: "lead" }, "Nothing shared yet.")]));
+  if ($("with-friends").hidden) showTab("from-friends");
 }
+
+/** Switches between friends' photos and your own. */
+function showTab(id) {
+  for (const [button, panel] of [["show-friends", "from-friends"], ["show-mine", "mine"]]) {
+    $(panel).hidden = panel !== id;
+    $(button).ariaPressed = String(panel === id);
+  }
+}
+$("show-friends").onclick = () => showTab("from-friends");
+$("show-mine").onclick = () => showTab("mine");
+
+$("home-tip-done").onclick = () => { localStorage.setItem(TIP_SEEN, "yes"); $("home-tip").hidden = true; };
 
 function nothingYet() {
   if (!friends.size) return "Regression starts with an invite from a friend. Open their link, or type the code they gave you.";
@@ -256,7 +285,54 @@ function nothingYet() {
 
 function moment(m, name, replies) {
   const who = firstName(name);
+  return el("article", { class: "moment" },
+    el("header", {}, initial(name), el("div", {}, el("h2", {}, name), el("time", { datetime: m.created_at }, ago(m.created_at))),
+      menu(`More for ${who}'s photo`, ["Report this", () => reportTo(m.author_id, m.id)])),
+    photo(m, `Photo from ${who}`, () => server.markSeen(m.id).catch(() => {})),
+    m.caption && el("p", { class: "caption" }, m.caption),
+    conversation(m, m.author_id, who, replies));
+}
+
+/** One of your own photos: who it went to, who's seen it, and a separate private conversation with each person who replied. */
+function myMoment(m, sentTo, seenBy, answers) {
+  const names = (ids) => ids.map((id) => firstName(friends.get(id) ?? "A friend"));
+  const people = [...new Set(answers.map((r) => (r.sender_id === m.author_id ? r.recipient_id : r.sender_id)))];
+  return el("article", { class: "moment" },
+    el("header", {}, el("div", {}, el("h2", {}, sentTo.length ? `Shared with ${list(names(sentTo))}` : "Only you"),
+      el("time", { datetime: m.created_at }, [ago(m.created_at), fades(m)].filter(Boolean).join(" · "))),
+      menu("More for your photo", ["Delete this", () => deleteMine(m)])),
+    photo(m, "Photo you shared"),
+    m.caption && el("p", { class: "caption" }, m.caption),
+    seenBy.length > 0 && el("p", { class: "small" }, `Seen by ${list(names(seenBy))}`),
+    ...people.map((id) => conversation(m, id, firstName(friends.get(id) ?? "A friend"),
+      answers.filter((r) => r.sender_id === id || r.recipient_id === id), friends.has(id))));
+}
+
+/** "Mom, Alex and Sam". */
+const list = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** "Fades in 3 days", or nothing for a photo that stays. */
+function fades(m) {
+  if (!m.expires_at) return "";
+  const hours = Math.round((new Date(m.expires_at) - Date.now()) / 3_600_000);
+  if (hours < 1) return "Fades within the hour";
+  const [n, unit] = hours < 24 ? [hours, "hour"] : [Math.round(hours / 24), "day"];
+  return `Fades in ${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+function deleteMine(m) {
+  sure({
+    title: "Delete this photo?",
+    text: "It's removed for everyone you shared it with. This can't be undone.",
+    yes: "Delete", no: "Keep it",
+    action: async () => { await server.deleteMoment(m); await loadFeed(); },
+  });
+}
+
+/** What you and one person have said about a photo, and a box to say more. */
+function conversation(m, id, who, replies, canReply = true) {
   const thread = el("div", { class: "thread" }, ...replies.map((r) => said(r, who)));
+  if (!canReply) return thread;
   const box = el("textarea", { rows: "1", maxlength: "1000", placeholder: `Reply to ${who}`, "aria-label": `Reply to ${who}` });
   const fit = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; };
   box.oninput = fit;
@@ -266,17 +342,12 @@ function moment(m, name, replies) {
     press(e.submitter, problem, async () => {
       const text = box.value.trim();
       if (!text) return;
-      thread.append(said(await server.reply(m, text), who));
+      thread.append(said(await server.reply(m, id, text), who));
       box.value = "";
       fit();
     });
   };
-  return el("article", { class: "moment" },
-    el("header", {}, initial(name), el("div", {}, el("h2", {}, name), el("time", { datetime: m.created_at }, ago(m.created_at))),
-      menu(`More for ${who}'s photo`, ["Report this", () => reportTo(m.author_id, m.id)])),
-    photo(m, who),
-    m.caption && el("p", { class: "caption" }, m.caption),
-    thread,
+  return el("div", { class: "talk" }, thread,
     el("form", { class: "reply", onsubmit: send }, box, el("button", { class: "quiet", type: "submit" }, "Send")),
     el("p", { class: "small" }, `Only ${who} sees your replies.`),
     problem);
@@ -284,19 +355,19 @@ function moment(m, name, replies) {
 
 const said = (r, who) => el("p", {}, el("b", {}, r.sender_id === server.me().id ? "You" : who), " ", r.body);
 
-/** Loads each photo as it gets close to the screen, and tells the person who shared it once you've really seen it. */
-function photo(m, who) {
+/** Loads each photo as it gets close to the screen, and runs [onSeen] once you've really seen it. */
+function photo(m, alt, onSeen) {
   const frame = el("div", { class: "photo" });
   const load = async () => {
     frame.replaceChildren();
     try {
-      const image = el("img", { alt: `Photo from ${who}`, src: URL.createObjectURL(await server.photo(m.storage_path)) });
+      const image = el("img", { alt, src: URL.createObjectURL(await server.photo(m.storage_path)) });
       await image.decode();
       URL.revokeObjectURL(image.src);
       // Very tall or wide photos are trimmed a little, like in the app.
       frame.style.aspectRatio = Math.min(1.8, Math.max(0.6, image.naturalWidth / image.naturalHeight));
       frame.append(image);
-      whenVisible(frame, { threshold: 0.5 }, () => server.markSeen(m.id).catch(() => {}));
+      if (onSeen) whenVisible(frame, { threshold: 0.5 }, onSeen);
     } catch (e) {
       if (e instanceof server.SignedOut) return signedOut();
       frame.append(el("p", {}, "This photo didn't load."), el("button", { class: "quiet", type: "button", onclick: load }, "Try again"));
@@ -340,6 +411,104 @@ $("invite-form").onsubmit = (e) => {
     join(false, false);
   });
 };
+
+// ---- Sharing a photo -------------------------------------------------------------------------------
+
+/** The photo being shared, already made smaller. */
+let picked = null;
+
+$("share-photo").onclick = () => $("photo-file").click();
+
+$("photo-file").onchange = () => {
+  const [file] = $("photo-file").files;
+  $("photo-file").value = ""; // so picking the same photo again still counts
+  if (file) press($("share-photo"), $("photo-problem"), async () => {
+    try {
+      picked = await shrink(file);
+    } catch {
+      return "That photo couldn't be opened. Try a different one.";
+    }
+    startSharing();
+  });
+};
+
+/** Makes a photo a sensible size. Redrawing it also drops where it was taken and the camera's details. */
+async function shrink(file) {
+  const image = new Image();
+  image.src = URL.createObjectURL(file);
+  try {
+    await image.decode();
+    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = el("canvas");
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const jpeg = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+    if (!jpeg) throw new Error("The photo couldn't be redrawn");
+    return jpeg;
+  } finally {
+    URL.revokeObjectURL(image.src);
+  }
+}
+
+function startSharing() {
+  $("share-form").reset();
+  $("share-problem").textContent = "";
+  $("share-preview").src = URL.createObjectURL(picked);
+  // Starts with whoever you shared with last. With one friend, that's who it's for.
+  const last = (localStorage.getItem(LAST_AUDIENCE) ?? "").split(",");
+  $("audience").replaceChildren(...[...friends].map(([id, name]) => {
+    const box = el("input", { type: "checkbox", value: id });
+    box.checked = friends.size === 1 || last.includes(id);
+    return el("label", { class: "pick" }, box, el("span", {}, name));
+  }));
+  $("share").showModal();
+}
+
+$("share").onclose = () => {
+  URL.revokeObjectURL($("share-preview").src);
+  $("share-preview").removeAttribute("src");
+  picked = null;
+};
+
+$("share-form").onsubmit = (e) => {
+  e.preventDefault();
+  press(e.submitter, $("share-problem"), async () => {
+    const people = [...$("audience").querySelectorAll("input:checked")].map((box) => box.value);
+    if (!people.length) return "Pick at least one person to share with.";
+    await server.share(picked, $("caption").value.trim(), Number($("fade").value), people);
+    localStorage.setItem(LAST_AUDIENCE, people.join(","));
+    $("share").close();
+    $("feed-note").textContent = `Shared with ${list(people.map((id) => firstName(friends.get(id))))}.`;
+    showTab("mine");
+    scrollTo(0, 0);
+    // The photo is already shared, so trouble refreshing the page mustn't look like it failed.
+    await loadFeed().catch((e) => { if (e instanceof server.SignedOut) throw e; });
+  });
+};
+
+// ---- Inviting someone ------------------------------------------------------------------------------
+
+let link = "";
+
+/** Makes the link first and sends it on a second tap, because iPhones only open the share sheet right after a tap. */
+async function makeInvite() {
+  link = await server.createInvite();
+  $("invite-link").textContent = link;
+  $("invite-note").textContent = "";
+  $("send-invite").hidden = !navigator.share;
+  $("invite").showModal();
+}
+$("invite-first").onclick = (e) => press(e.target, $("invite-problem"), makeInvite);
+$("invite-more").onclick = (e) => press(e.target, $("account-problem"), makeInvite);
+
+$("send-invite").onclick = () =>
+  navigator.share({ text: `I'm using Regression to keep up with friends, without the endless scrolling. Tap to connect with me: ${link}` })
+    .catch((e) => { if (e.name !== "AbortError") $("invite-note").textContent = "That didn't open. Copy the link instead."; });
+
+$("copy-invite").onclick = () => navigator.clipboard.writeText(link).then(
+  () => { $("invite-note").textContent = "Copied. Paste it into a text."; },
+  () => { $("invite-note").textContent = "That didn't copy. Press and hold the link to copy it."; });
 
 // ---- Your account ----------------------------------------------------------------------------------
 
