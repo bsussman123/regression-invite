@@ -27,6 +27,7 @@ body {
 }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; touch-action: manipulation; }
+a { color: var(--blue); }
 h1, h2, h3, p, ul, dl, dd, fieldset { margin: 0; padding: 0; border: 0; }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
 [tabindex="-1"]:focus { outline: none; }

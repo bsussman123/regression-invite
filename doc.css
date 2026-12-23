@@ -1,0 +1,9 @@
+/* Plain reading pages (privacy policy, deleting your account), in the same colors and lettering as the invite page. */
+.doc { display: grid; gap: 1.1rem; padding-top: .5rem; }
+.doc h1 { font-size: 2rem; line-height: 1.15; }
+.doc h2 { font-size: 1.3rem; margin-top: .8rem; }
+.doc p, .doc li { color: var(--ink); }
+.doc .quiet { color: var(--soft); }
+.doc ul, .doc ol { padding-left: 1.3rem; display: grid; gap: .4rem; }
+.doc a { color: var(--blue); }
+.wordmark a { color: inherit; text-decoration: none; }
