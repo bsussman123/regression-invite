@@ -46,6 +46,7 @@ h3 { font-size: 0.95rem; }
 .lead { font-size: 1.125rem; color: var(--soft); text-wrap: pretty; }
 .lead:empty, .note:empty, .problem:empty, .urgent:empty, .thread:empty { display: none; }
 .small { font-size: 0.9375rem; color: var(--soft); }
+.about { margin-top: 1.5rem; }
 .promise { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--soft); font-size: 0.9375rem; }
 .problem, .urgent { color: var(--red); font-weight: 500; }
 .note { background: var(--tint); border-radius: 14px; padding: 0.75rem 1rem; }
